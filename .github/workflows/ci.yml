@@ -81,7 +81,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 25
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
         if: needs.plan.outputs.docs-only != 'true'
         with:
           gradle-home-cache-excludes: &mps-distributions |
@@ -99,10 +99,10 @@ jobs:
         if: ${{ !cancelled() && needs.plan.outputs.docs-only != 'true' && github.event_name == 'push' }}
         with:
           mode: save
-      - uses: j178/prek-action@7b101f8338a08d2bd6fdb3625e4e7692428763a3 # v3.1.1
+      - uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2 # v3.1.2
         if: ${{ !cancelled() }}
         with:
-          prek-version: v0.5.11
+          prek-version: v0.6.1
           extra-args: --all-files
       - name: Upload test reports
         if: ${{ !cancelled() && needs.plan.outputs.docs-only != 'true' }}
@@ -131,7 +131,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 25
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
         with:
           gradle-home-cache-excludes: *mps-distributions
       # Windows jobs download MPS. Their Gradle user home is D:\a\.gradle rather than ~/.gradle, and actions/cache keeps
@@ -178,7 +178,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 25
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
         with:
           gradle-home-cache-excludes: *mps-distributions
       - uses: $/.github/actions/mps-distributions
@@ -223,7 +223,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 25
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
         with:
           gradle-home-cache-excludes: *mps-distributions
       - uses: $/.github/actions/mps-distributions
