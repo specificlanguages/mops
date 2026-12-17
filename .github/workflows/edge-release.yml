@@ -1,0 +1,226 @@
+name: Release edge mops
+
+on:
+  workflow_call:
+    secrets:
+      HOMEBREW_TAP_TOKEN:
+        required: true
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish-edge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: edge-release
+      cancel-in-progress: false
+    permissions:
+      contents: write
+
+    steps:
+      - name: Require main branch
+        env:
+          RELEASE_REF: ${{ github.ref }}
+        run: |
+          if [[ "$RELEASE_REF" != "refs/heads/main" ]]; then
+            echo "Edge releases must run from main, not ${RELEASE_REF}" >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Decide whether to publish edge
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          edge_sha="$(git rev-parse -q --verify 'refs/tags/edge^{commit}' 2>/dev/null || true)"
+          head_sha="$(git rev-parse HEAD)"
+
+          if [[ -n "$edge_sha" ]]; then
+            if [[ "$EVENT_NAME" != "workflow_dispatch" && "$edge_sha" == "$head_sha" ]]; then
+              echo "Edge release already points to ${head_sha}; skipping."
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [[ "$edge_sha" != "$head_sha" ]] && git merge-base --is-ancestor "$head_sha" "$edge_sha"; then
+              echo "Target ${head_sha} is behind existing edge ${edge_sha}; refusing to move edge backwards."
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [[ "$EVENT_NAME" != "workflow_dispatch" ]]; then
+              docs_only="$(EVENT_NAME=push BASE_SHA="$edge_sha" .github/scripts/plan.sh | sed -n 's/^docs-only=//p')"
+              if [[ "$docs_only" == "true" ]]; then
+                echo "Only docs/lint files changed since edge ${edge_sha}; skipping."
+                echo "publish=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            fi
+          fi
+
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+
+      - name: Compute edge version
+        id: version
+        if: steps.decide.outputs.publish == 'true'
+        run: |
+          raw_version="$(sed -n 's/^version=//p' gradle.properties)"
+          base_version="${raw_version%-SNAPSHOT}"
+          if [[ -z "$base_version" ]]; then
+            echo "Could not read version from gradle.properties" >&2
+            exit 1
+          fi
+          timestamp="$(date -u +%Y%m%d%H%M)"
+          version="${base_version}-edge.${timestamp}"
+          short_sha="$(git rev-parse --short HEAD)"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "short-sha=${short_sha}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        if: steps.decide.outputs.publish == 'true'
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+        if: steps.decide.outputs.publish == 'true'
+        with:
+          gradle-home-cache-excludes: |
+            caches/modules-2/files-2.1/com.jetbrains/mps
+            caches/modules-2/files-2.1/com.jetbrains.mps/mps-prerelease
+
+      - uses: $/.github/actions/mps-distributions
+        if: steps.decide.outputs.publish == 'true'
+        with:
+          mode: restore
+
+      - name: Assemble distribution
+        if: steps.decide.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: ./gradlew :cli:distZip "-Pversion=${VERSION}"
+
+      - name: Smoke-test and prepare assets
+        id: package
+        if: steps.decide.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          SHORT_SHA: ${{ steps.version.outputs.short-sha }}
+        run: |
+          dist_dir="cli/build/distributions"
+          built_archive="${dist_dir}/mops-${VERSION}.zip"
+          mkdir unpacked
+          unzip -q "$built_archive" -d unpacked
+          reported="$("unpacked/mops-${VERSION}/bin/mops" --version)"
+          expected="mops ${VERSION} (${SHORT_SHA})"
+          if [[ "$reported" != "$expected" ]]; then
+            echo "Expected '${expected}', got '${reported}'" >&2
+            exit 1
+          fi
+
+          versioned_zip="mops-edge-${VERSION}.zip"
+          versioned_checksums="mops-edge-${VERSION}_checksums.txt"
+          rolling_zip="mops-edge.zip"
+          rolling_checksums="mops-edge_checksums.txt"
+
+          cp "$built_archive" "${dist_dir}/${versioned_zip}"
+          cp "$built_archive" "${dist_dir}/${rolling_zip}"
+          (
+            cd "$dist_dir"
+            sha256sum "$versioned_zip" > "$versioned_checksums"
+            sha256sum "$rolling_zip" > "$rolling_checksums"
+          )
+
+          sha256="$(awk '{print $1}' "${dist_dir}/${versioned_checksums}")"
+          echo "sha256=${sha256}" >> "$GITHUB_OUTPUT"
+          echo "versioned-zip=${versioned_zip}" >> "$GITHUB_OUTPUT"
+          echo "versioned-checksums=${versioned_checksums}" >> "$GITHUB_OUTPUT"
+          echo "rolling-zip=${rolling_zip}" >> "$GITHUB_OUTPUT"
+          echo "rolling-checksums=${rolling_checksums}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish edge GitHub pre-release
+        if: steps.decide.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          SHORT_SHA: ${{ steps.version.outputs.short-sha }}
+          VERSIONED_ZIP: ${{ steps.package.outputs.versioned-zip }}
+          VERSIONED_CHECKSUMS: ${{ steps.package.outputs.versioned-checksums }}
+          ROLLING_ZIP: ${{ steps.package.outputs.rolling-zip }}
+          ROLLING_CHECKSUMS: ${{ steps.package.outputs.rolling-checksums }}
+        run: |
+          dist_dir="cli/build/distributions"
+          notes="$(cat <<EOF
+          Rolling edge build from \`main\` commit \`${SHORT_SHA}\`.
+
+          - Version: \`${VERSION}\`
+          - Static CI URL: \`https://github.com/${GITHUB_REPOSITORY}/releases/download/edge/${ROLLING_ZIP}\`
+          - Homebrew: \`brew install specificlanguages/tap/mops-edge\`
+          EOF
+          )"
+
+          if gh release view edge >/dev/null 2>&1; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/edge" \
+              -f sha="$GITHUB_SHA" \
+              -F force=true >/dev/null
+            gh release upload edge \
+              "${dist_dir}/${VERSIONED_ZIP}" \
+              "${dist_dir}/${VERSIONED_CHECKSUMS}" \
+              "${dist_dir}/${ROLLING_ZIP}" \
+              "${dist_dir}/${ROLLING_CHECKSUMS}" \
+              --clobber
+            gh release edit edge \
+              --prerelease \
+              --latest=false \
+              --title "mops edge" \
+              --notes "$notes"
+          else
+            gh release create edge \
+              "${dist_dir}/${VERSIONED_ZIP}" \
+              "${dist_dir}/${VERSIONED_CHECKSUMS}" \
+              "${dist_dir}/${ROLLING_ZIP}" \
+              "${dist_dir}/${ROLLING_CHECKSUMS}" \
+              --prerelease \
+              --latest=false \
+              --target "$GITHUB_SHA" \
+              --title "mops edge" \
+              --notes "$notes"
+          fi
+
+      - name: Prune old versioned edge assets
+        if: steps.decide.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEEP_COUNT: "5"
+        run: |
+          old_zips="$(
+            gh release view edge --json assets \
+              --jq '.assets
+                | map(select(.name | test("^mops-edge-.+\\.zip$")))
+                | sort_by(.createdAt) | reverse
+                | .['"$KEEP_COUNT"':]
+                | .[].name'
+          )"
+          while IFS= read -r zip_name; do
+            [[ -z "$zip_name" ]] && continue
+            checksum_name="${zip_name%.zip}_checksums.txt"
+            echo "Deleting old edge asset: ${zip_name}"
+            gh release delete-asset edge "$zip_name" --yes
+            gh release delete-asset edge "$checksum_name" --yes 2>/dev/null || true
+          done <<< "$old_zips"
+
+      - name: Update Homebrew tap
+        if: steps.decide.outputs.publish == 'true'
+        env:
+          FORMULA_NAME: mops-edge
+          VERSION: ${{ steps.version.outputs.version }}
+          DOWNLOAD_URL: https://github.com/${{ github.repository }}/releases/download/edge/${{ steps.package.outputs.versioned-zip }}
+          SHA256: ${{ steps.package.outputs.sha256 }}
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: .github/scripts/update-homebrew-tap.sh

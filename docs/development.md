@@ -70,8 +70,19 @@ Releases are published from explicit release commits on `main`:
 3. After publication, change `gradle.properties` to the next development `-SNAPSHOT` version.
 
 The workflow verifies the version, runs all checks, smoke-tests the ZIP distribution, generates its SHA-256 checksum,
-and publishes both files in a GitHub Release with notes generated from the merged pull requests. It creates the
+publishes both files in a GitHub Release with notes generated from the merged pull requests, and updates
+`Formula/mops.rb` in `specificlanguages/homebrew-tap` via `.github/scripts/update-homebrew-tap.sh`. It creates the
 `v<version>` tag at the tested release commit; release tags must not be created manually.
+
+### Edge releases
+
+After `CI passed` succeeds on a non-docs push to `main`, `ci.yml` invokes `.github/workflows/edge-release.yml` (also
+runnable on demand from `main` via `workflow_dispatch`). It builds `:cli:distZip` with version
+`<base>-edge.<YYYYMMDDHHMM>` (UTC, stripping `-SNAPSHOT` from `gradle.properties`), smoke-tests `mops --version`,
+updates the `edge` GitHub Pre-release with both `mops-edge-<version>.zip` and the fixed-name `mops-edge.zip` (plus
+checksums), prunes versioned ZIPs beyond the 5 most recent, and updates `Formula/mops-edge.rb` in
+`specificlanguages/homebrew-tap`. Both release workflows require the `HOMEBREW_TAP_TOKEN` repository secret with
+`Contents: Read and write` permission on `specificlanguages/homebrew-tap`.
 
 ## Code structure checks
 

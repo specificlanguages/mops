@@ -7,9 +7,16 @@ it follows, and what is out of scope.
 
 ## Install
 
-Download the ZIP distribution from [GitHub Releases](https://github.com/specificlanguages/mops/releases), extract it,
-and put its `bin/` directory on `PATH`. To install from a checkout, run `./gradlew installMops`: it installs mops into
-`~/.local/share/mops` and links `~/.local/bin/mops`.
+Install rolling builds from `main` with Homebrew on macOS or Linux:
+
+```sh
+brew install specificlanguages/tap/mops-edge
+```
+
+You can also download the ZIP distribution from [GitHub Releases](https://github.com/specificlanguages/mops/releases),
+extract it, and put its `bin/` directory on `PATH`. CI jobs tracking `main` can fetch the rolling archive directly from
+`https://github.com/specificlanguages/mops/releases/download/edge/mops-edge.zip`. To install from a checkout, run
+`./gradlew installMops`: it installs mops into `~/.local/share/mops` and links `~/.local/bin/mops`.
 
 mops needs an MPS distribution and a Java runtime. In a project built with Gradle, let mops find both and write a
 wrapper:

@@ -30,7 +30,9 @@ subprojects' unit tests, daemon checks, Gradle discovery tests, and packaging ch
 all files. The separate `daemon-versions` and integration matrices cover the excluded daemon tests and CLI integration
 suite. The `plan` job (`.github/scripts/plan.sh`) picks the tier, the versions, and the shards and prints them in its
 summary. The `CI passed` job requires every job to succeed or to be skipped by the plan. It is the required check in
-both tiers. Release validation runs the complete `check`, including the full integration matrix.
+both tiers. After `CI passed` succeeds on a non-docs push to `main`, `ci.yml` calls `.github/workflows/edge-release.yml`
+to publish the rolling `edge` build (see [Edge releases](development.md#edge-releases)). Release validation runs the
+complete `check`, including the full integration matrix.
 
 A docs-only run skips the test jobs, and its verification job runs only the `prek` hooks, without Gradle. A run is
 docs-only when every changed file is under `docs/` or is a Markdown file in the repository root, and none is under

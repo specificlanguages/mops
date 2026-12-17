@@ -86,3 +86,12 @@ jobs:
             --target "$GITHUB_SHA" \
             --title "mops ${VERSION}" \
             --generate-notes
+
+      - name: Update Homebrew tap
+        env:
+          FORMULA_NAME: mops
+          DOWNLOAD_URL: https://github.com/${{ github.repository }}/releases/download/v${{ inputs.version }}/mops-${{ inputs.version }}.zip
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          SHA256="$(awk '{print $1}' "cli/build/distributions/mops-${VERSION}_checksums.txt")" \
+            .github/scripts/update-homebrew-tap.sh
