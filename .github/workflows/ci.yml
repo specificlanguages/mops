@@ -270,3 +270,12 @@ jobs:
         with:
           path: ci-passed-marker
           key: ${{ needs.plan.outputs.marker-key }}
+
+  edge-release:
+    needs: [plan, ci-passed]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.docs-only != 'true'
+    permissions:
+      contents: write
+    uses: $/.github/workflows/edge-release.yml
+    secrets:
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
