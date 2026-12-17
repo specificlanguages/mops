@@ -20,6 +20,11 @@ import org.junit.jupiter.api.io.CleanupMode
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.io.path.createDirectories
 import kotlin.io.path.pathString
 import kotlin.test.Test
@@ -267,6 +272,183 @@ class DefaultDaemonPoolTest {
 
         assertEquals(DaemonPool.StopOutcome.ALREADY_GONE, outcome)
         assertNull(store.recordOf(project))
+    }
+
+    @Test
+    fun `concurrent cold-start callers share a single daemon startup`() {
+        val project = tempDir.mpsProject()
+        val mpsHome = tempDir.mpsHome()
+        val javaHome = Path.of(System.getProperty("java.home"))
+        val context = DaemonContext.fromLivePaths(project, mpsHome, javaHome)
+        val store = DaemonRecordStore.forDaemonHome(tempDir.resolve("daemon-home"))
+
+        val startedRecord = daemonRecord(
+            port = 12345,
+            token = "started-token",
+            project = project,
+            mpsHome = mpsHome,
+            workspace = store.workspacePath(context),
+        )
+        val liveClient = mock<DaemonClient>()
+        whenever(liveClient.ping()).thenReturn(
+            PongResponse(
+                projectPath = project.pathString,
+                mpsHome = mpsHome.pathString,
+                workspacePath = store.workspacePath(context).pathString,
+            ),
+        )
+
+        val starts = AtomicInteger(0)
+        val launcher = mock<DaemonLauncher>()
+        whenever(launcher.connectToExistingDaemon(startedRecord)).thenReturn(liveClient)
+        whenever(launcher.startDaemon(context)).thenAnswer {
+            starts.incrementAndGet()
+            Thread.sleep(50)
+            store.write(startedRecord)
+            liveClient
+        }
+
+        val pool = DefaultDaemonPool(store, launcher)
+        val callers = 4
+        val barrier = CyclicBarrier(callers)
+        val executor = Executors.newFixedThreadPool(callers)
+        try {
+            val futures = List(callers) {
+                executor.submit<DaemonClient> {
+                    barrier.await(5, TimeUnit.SECONDS)
+                    pool.ensureDaemon(context)
+                }
+            }
+            val clients = futures.map { it.get(15, TimeUnit.SECONDS) }
+            assertEquals(List(callers) { liveClient }, clients)
+        } finally {
+            executor.shutdownNow()
+        }
+
+        assertEquals(1, starts.get())
+        assertEquals(startedRecord, store.read(context)?.record)
+    }
+
+    @Test
+    fun `concurrent callers encountering a stale record start one replacement without deleting it`() {
+        val project = tempDir.mpsProject()
+        val mpsHome = tempDir.mpsHome()
+        val javaHome = Path.of(System.getProperty("java.home"))
+        val context = DaemonContext.fromLivePaths(project, mpsHome, javaHome)
+        val store = DaemonRecordStore.forDaemonHome(tempDir.resolve("daemon-home"))
+
+        val staleRecord = daemonRecord(
+            port = 9,
+            token = "stale-token",
+            project = project,
+            mpsHome = mpsHome,
+            workspace = store.workspacePath(context),
+        )
+        store.write(staleRecord)
+
+        val freshRecord = daemonRecord(
+            port = 12345,
+            token = "fresh-token",
+            project = project,
+            mpsHome = mpsHome,
+            workspace = store.workspacePath(context),
+        )
+
+        val bothPingedStale = CountDownLatch(2)
+        val staleClient = mock<DaemonClient>()
+        whenever(staleClient.ping()).thenAnswer {
+            bothPingedStale.countDown()
+            bothPingedStale.await(5, TimeUnit.SECONDS)
+            throw IllegalStateException("daemon is unreachable")
+        }
+
+        val liveClient = mock<DaemonClient>()
+        whenever(liveClient.ping()).thenReturn(
+            PongResponse(
+                projectPath = project.pathString,
+                mpsHome = mpsHome.pathString,
+                workspacePath = store.workspacePath(context).pathString,
+            ),
+        )
+
+        val starts = AtomicInteger(0)
+        val launcher = mock<DaemonLauncher>()
+        whenever(launcher.connectToExistingDaemon(staleRecord)).thenReturn(staleClient)
+        whenever(launcher.connectToExistingDaemon(freshRecord)).thenReturn(liveClient)
+        whenever(launcher.startDaemon(context)).thenAnswer {
+            starts.incrementAndGet()
+            store.write(freshRecord)
+            liveClient
+        }
+
+        val pool = DefaultDaemonPool(store, launcher)
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            val futures = List(2) {
+                executor.submit<DaemonClient> { pool.ensureDaemon(context) }
+            }
+            val clients = futures.map { it.get(15, TimeUnit.SECONDS) }
+            assertEquals(listOf(liveClient, liveClient), clients)
+        } finally {
+            executor.shutdownNow()
+        }
+
+        assertEquals(1, starts.get())
+        assertEquals(freshRecord, store.read(context)?.record)
+    }
+
+    @Test
+    fun `concurrent cold-start callers for different MPS homes of the same project serialize startup`() {
+        val project = tempDir.mpsProject()
+        val mpsA = tempDir.mpsHome("mps-a", buildNumber = "MPS-241.1.1")
+        val mpsB = tempDir.mpsHome("mps-b", buildNumber = "MPS-251.1.1")
+        val javaHome = Path.of(System.getProperty("java.home"))
+        val contextA = DaemonContext.fromLivePaths(project, mpsA, javaHome)
+        val contextB = DaemonContext.fromLivePaths(project, mpsB, javaHome)
+        val store = DaemonRecordStore.forDaemonHome(tempDir.resolve("daemon-home"))
+
+        val activeStarts = AtomicInteger(0)
+        val maxConcurrentStarts = AtomicInteger(0)
+        val launcher = mock<DaemonLauncher>()
+        for (context in listOf(contextA, contextB)) {
+            val record = daemonRecord(
+                port = 9,
+                pid = 999_999L,
+                token = "token-${context.mpsBuild}",
+                project = project,
+                mpsHome = context.realMpsHome,
+                workspace = store.workspacePath(context),
+            )
+            whenever(launcher.startDaemon(context)).thenAnswer {
+                val active = activeStarts.incrementAndGet()
+                maxConcurrentStarts.accumulateAndGet(active, ::maxOf)
+                try {
+                    Thread.sleep(50)
+                    store.write(record)
+                    mock<DaemonClient>()
+                } finally {
+                    activeStarts.decrementAndGet()
+                }
+            }
+        }
+
+        val pool = DefaultDaemonPool(store, launcher)
+        val barrier = CyclicBarrier(2)
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            val futures = listOf(contextA, contextB).map { context ->
+                executor.submit<DaemonClient> {
+                    barrier.await(5, TimeUnit.SECONDS)
+                    pool.ensureDaemon(context)
+                }
+            }
+            futures.forEach { it.get(15, TimeUnit.SECONDS) }
+        } finally {
+            executor.shutdownNow()
+        }
+
+        assertEquals(1, maxConcurrentStarts.get())
+        assertEquals(1, store.readForProject(project).size)
     }
 
     private fun launcherWithUnreachableExistingDaemon(): DaemonLauncher {

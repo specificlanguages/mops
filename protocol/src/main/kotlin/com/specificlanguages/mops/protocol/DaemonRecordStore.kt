@@ -1,11 +1,18 @@
 package com.specificlanguages.mops.protocol
 
+import java.nio.channels.FileChannel
+import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 import java.nio.file.Files.move
 import java.nio.file.Files.writeString
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlin.io.path.createDirectories
 import kotlin.io.path.pathString
 
@@ -36,16 +43,7 @@ class DaemonRecordStore(val paths: DaemonPaths) {
             return emptyList()
         }
         return Files.list(projectsDir).use { projects ->
-            projects
-                .map { it.resolve("daemon.json") }
-                .filter { Files.isRegularFile(it) }
-                .map {
-                    StoredDaemonRecord(
-                        it,
-                        ProtocolJson.record.decode(Files.readString(it))
-                    )
-                }
-                .toList()
+            projects.toList().mapNotNull { DaemonWorkspace(it).readDaemonRecord() }
         }
     }
 
@@ -64,7 +62,30 @@ class DaemonRecordStore(val paths: DaemonPaths) {
             ?: throw IllegalStateException("daemon did not write its record under ${recordPath(context)}")
     }
 
+    /**
+     * Serializes daemon startup for the project of [context] across both threads in this JVM and concurrent CLI
+     * processes, including when two commands target different MPS workspaces of the same project.
+     */
+    fun <T> withStartupLock(context: DaemonContext, action: () -> T): T {
+        val lockPath = paths.projectStartupLock(context.realProjectPath)
+        val canonicalLockPath = lockPath.parent.createDirectories().toRealPath().resolve(lockPath.fileName)
+        val jvmLock = startupLocks.computeIfAbsent(canonicalLockPath) { ReentrantLock() }
+        return jvmLock.withLock {
+            FileChannel.open(
+                canonicalLockPath,
+                StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE,
+            ).use { channel ->
+                channel.lock().use {
+                    action()
+                }
+            }
+        }
+    }
+
     companion object {
+        private val startupLocks = ConcurrentHashMap<Path, ReentrantLock>()
+
         fun forDaemonHome(path: Path) = DaemonRecordStore(DaemonPaths(path))
     }
 }
@@ -75,9 +96,13 @@ class DaemonRecordStore(val paths: DaemonPaths) {
  */
 class DaemonPaths(root: Path) {
     val projects: Path = root.resolve("projects")
+    private val locks: Path = root.resolve("locks")
 
     fun workspace(context: DaemonContext): DaemonWorkspace =
         DaemonWorkspace(projects.resolve(workspaceKey(context)))
+
+    fun projectStartupLock(projectPath: Path): Path =
+        locks.resolve("${sha256(projectPath.toRealPath().pathString)}.lock")
 
     /** The workspaces of the project at [projectPath], found by their [WorkspaceMetadata]. */
     fun workspacesOf(projectPath: Path): List<DaemonWorkspace> {
@@ -116,7 +141,12 @@ class DaemonWorkspace(val path: Path) {
         if (!Files.isRegularFile(path)) {
             return null
         }
-        return StoredDaemonRecord(path, ProtocolJson.record.decode(Files.readString(path)))
+        val text = try {
+            Files.readString(path)
+        } catch (_: NoSuchFileException) {
+            return null
+        }
+        return StoredDaemonRecord(path, ProtocolJson.record.decode(text))
     }
 
     /**
@@ -147,15 +177,35 @@ class DaemonWorkspace(val path: Path) {
     }
 }
 
+private const val ATOMIC_MOVE_RETRIES = 5
+
 /** Replaces [target] with [text] in one step, so a reader never sees a partly written file. */
 internal fun writeAtomically(target: Path, text: String) {
     target.parent.createDirectories()
-    val temporary = target.resolveSibling("${target.fileName}.tmp")
-    writeString(temporary, text)
-    move(
-        temporary,
-        target,
-        StandardCopyOption.ATOMIC_MOVE,
-        StandardCopyOption.REPLACE_EXISTING,
-    )
+    val temporary = Files.createTempFile(target.parent, ".${target.fileName}.", ".tmp")
+    var moved = false
+    try {
+        writeString(temporary, text)
+        moveAtomicallyWithRetry(temporary, target)
+        moved = true
+    } finally {
+        if (!moved) {
+            runCatching { Files.deleteIfExists(temporary) }
+        }
+    }
+}
+
+private fun moveAtomicallyWithRetry(source: Path, target: Path) {
+    var delayMillis = 10L
+    repeat(ATOMIC_MOVE_RETRIES - 1) {
+        try {
+            move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            return
+        } catch (_: AccessDeniedException) {
+            // On Windows, replacing a file while another process has it open for reading throws AccessDeniedException.
+            Thread.sleep(delayMillis)
+            delayMillis *= 2
+        }
+    }
+    move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
 }
