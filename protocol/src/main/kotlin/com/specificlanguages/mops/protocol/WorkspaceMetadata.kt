@@ -2,6 +2,7 @@ package com.specificlanguages.mops.protocol
 
 import kotlinx.serialization.Serializable
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 
 /**
@@ -27,7 +28,12 @@ data class WorkspaceMetadata(
             if (!Files.isRegularFile(path)) {
                 return null
             }
-            return ProtocolJson.workspaceMetadata.decode(Files.readString(path))
+            val text = try {
+                Files.readString(path)
+            } catch (_: NoSuchFileException) {
+                return null
+            }
+            return ProtocolJson.workspaceMetadata.decode(text)
         }
     }
 }

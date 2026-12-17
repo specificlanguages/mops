@@ -45,42 +45,63 @@ class DefaultDaemonPool(
     private val killGrace: Duration = Duration.ofSeconds(5),
 ) : DaemonPool {
     override fun ensureDaemon(context: DaemonContext): DaemonClient {
-        val existing = records.read(context)
-        if (existing != null) {
-            val client = launcher.connectToExistingDaemon(existing.record)
-            val existingResponse = try {
-                client.ping()
-            } catch (e: Exception) {
+        val initial = records.read(context)
+        val failedInitialToken = if (initial != null) {
+            tryConnect(initial.record, context).fold(
+                onSuccess = { return it },
+                onFailure = { initial.record.token to it },
+            )
+        } else {
+            null
+        }
+
+        return records.withStartupLock(context) {
+            val current = records.read(context)
+            if (current != null) {
+                val failure = if (failedInitialToken != null && current.record.token == failedInitialToken.first) {
+                    failedInitialToken.second
+                } else {
+                    tryConnect(current.record, context).fold(
+                        onSuccess = { return@withStartupLock it },
+                        onFailure = { it },
+                    )
+                }
                 // A recorded daemon that no longer answers has simply exited or crashed. This is routine, so note it
                 // in one line on stderr and start a fresh daemon, rather than dumping a stack trace the caller has to
                 // filter out of otherwise-clean output.
                 System.err.println(
                     "mops: recorded daemon for ${context.realProjectPath} is not responding " +
-                        "(${e.message}); starting a new one",
+                        "(${failure.message}); starting a new one",
                 )
-                records.deleteRecord(existing.recordPath)
-                null
+                records.deleteRecord(current.recordPath)
             }
-            if (existingResponse != null) {
-                if (existing.record.context != context) {
-                    throw IllegalStateException(
-                        "project is already owned by a mops daemon with a different context:\n" +
-                                "  requested: ${context}\n" +
-                                "  existing:  ${existing.record.context}\n" +
-                                "stop it with `mops daemon stop` to start one with the requested context",
-                    )
-                }
-                return client
-            }
+
+            stopDaemonsInOtherWorkspaces(context)
+
+            val result = launcher.startDaemon(context)
+
+            records.checkRecordWasWritten(context)
+
+            result
         }
+    }
 
-        stopDaemonsInOtherWorkspaces(context)
-
-        val result = launcher.startDaemon(context)
-
-        records.checkRecordWasWritten(context)
-
-        return result
+    private fun tryConnect(record: DaemonRecord, context: DaemonContext): Result<DaemonClient> {
+        val client = launcher.connectToExistingDaemon(record)
+        try {
+            client.ping()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        if (record.context != context) {
+            throw IllegalStateException(
+                "project is already owned by a mops daemon with a different context:\n" +
+                    "  requested: ${context}\n" +
+                    "  existing:  ${record.context}\n" +
+                    "stop it with `mops daemon stop` to start one with the requested context",
+            )
+        }
+        return Result.success(client)
     }
 
     /**
