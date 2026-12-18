@@ -91,6 +91,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
         if: steps.decide.outputs.publish == 'true'
         with:
+          cache-read-only: true
           gradle-home-cache-excludes: |
             caches/modules-2/files-2.1/com.jetbrains/mps
             caches/modules-2/files-2.1/com.jetbrains.mps/mps-prerelease

@@ -152,9 +152,10 @@ prerelease that is not updated stops resolving.
 Each task resolves its MPS distribution and matching host-specific JBR through mps-platform-cache. Distributions are
 cached and reused. Reports are written separately under `cli/build/reports/tests/<task-name>/`; JUnit XML results are
 under `cli/build/test-results/<task-name>/`. Each task runs test classes in two parallel test JVMs. CI runs each version
-in a separate Ubuntu matrix job. The CI matrices read their versions from `supportedMpsVersions`. Each job uploads its
-test reports even on success, and test start/completion events appear in the job log to help identify slow or stalled
-tests. Apply `--tests` to a version-specific task to select tests:
+in a separate Ubuntu matrix job, and shards the integration suite into parallel jobs (see [ci.md](ci.md)). The CI
+matrices read their versions from `supportedMpsVersions`. Each job uploads its test reports even on success, and test
+start/completion events appear in the job log to help identify slow or stalled tests. Apply `--tests` to a
+version-specific task to select tests:
 
 ```sh
 ./gradlew :cli:integrationTestMps2024.1.6 --tests '*CodeModeIntegrationTest'
@@ -168,8 +169,9 @@ to it. A test that must not see such changes passes its own `copy` key. Tests th
 daemon, run a separate builder daemon or a modified MPS distribution, or run MPS tests in worker processes, create a
 private daemon home in their own `@TempDir` and stop it with `stopDaemons`.
 
-CI has a pull request tier and a full tier, which runs in the merge queue and on `main`. [ci.md](ci.md) describes the
-tiers, the test shards of pull request runs, docs-only runs, and how runs of an already tested tree are skipped.
+CI has a pull request tier and a full tier, which runs in the merge queue, on a nightly schedule, and on `main` when a
+push did not already pass in the merge queue. [ci.md](ci.md) describes the tiers, test sharding, docs-only runs, and how
+runs of an already tested tree are skipped.
 
 To test an already extracted distribution, use the separate local task:
 
