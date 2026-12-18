@@ -7,11 +7,14 @@ it follows, and what is out of scope.
 
 ## Install
 
-Install rolling builds from `main` with Homebrew on macOS or Linux:
+Install with Homebrew on macOS or Linux:
 
 ```sh
-brew install specificlanguages/tap/mops-edge
+brew install specificlanguages/tap/mops
 ```
+
+For rolling builds from `main`, install `specificlanguages/tap/mops-edge` instead (the two formulas conflict because
+both install `mops`).
 
 You can also download the ZIP distribution from [GitHub Releases](https://github.com/specificlanguages/mops/releases),
 extract it, and put its `bin/` directory on `PATH`. CI jobs tracking `main` can fetch the rolling archive directly from
