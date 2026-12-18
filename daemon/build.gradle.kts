@@ -264,6 +264,12 @@ val mpsVersionTests = supportedMpsVersions.map { mpsVersion ->
     val jbrHome = mpsPlatformCache.getJbrRoot(jbr).map {
         if (jbrOs == "osx") it.resolve("Contents/Home") else it
     }
+    tasks.register("resolveMps$mpsVersion") {
+        group = "help"
+        description = "Resolves the MPS $mpsVersion distribution archive into the Gradle cache."
+        val distribution = mps
+        doLast { distribution.get().resolve() }
+    }
     tasks.register<Test>("testMps$mpsVersion") {
         group = LifecycleBasePlugin.VERIFICATION_GROUP
         description = "Runs daemon tests against MPS $mpsVersion and its matching JBR."

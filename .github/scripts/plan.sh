@@ -3,16 +3,17 @@
 # checkout. docs/ci.md describes the tiers and the docs-only rule.
 #
 # Environment:
-#   EVENT_NAME  the GitHub event: pull_request, merge_group, push, or workflow_dispatch.
+#   EVENT_NAME  the GitHub event: pull_request, merge_group, push, schedule, or workflow_dispatch.
 #   BASE_REF    for merge_group: the full ref of the branch the merge group will be merged into.
 #   BASE_SHA    for push: the previous head of the branch.
 #   FORCED      "true" for a force push.
 set -euo pipefail
 
-# Pull request runs split the slowest test jobs into shards that run side by side. shardTests in
+# Both tiers split the slowest test jobs into shards that run side by side. shardTests in
 # build-logic/src/main/kotlin/testShards.kt assigns the tests to the shards.
 pr_daemon_shards=2
 pr_integration_shards=7
+full_integration_shards=4
 
 # Prints "true" when every changed path is documentation that no build task, test, or generated-page check reads, or
 # configuration that only the prek hooks read: files under docs/, Markdown files in the repository root, the coding
@@ -37,6 +38,23 @@ docs_only() {
   fi
 }
 
+# Prints "true" when any changed file can alter the Gradle wrapper, dependencies, build logic, or cached MPS
+# distributions. Prints "true" when the base is missing or not in the history so caches are refreshed safely.
+deps_changed() {
+  local base="$1"
+  if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+    echo true
+    return
+  fi
+  local changed
+  changed="$(git diff --no-renames --name-only "$base" HEAD)"
+  if [ -n "$changed" ] && grep -qE '^(gradle\.properties|settings\.gradle\.kts|build\.gradle\.kts|[^/]+/build\.gradle\.kts|gradle/.+|build-logic/.+|\.github/actions/mps-distributions/.+)$' <<< "$changed"; then
+    echo true
+  else
+    echo false
+  fi
+}
+
 # Prints the matrix entries for the MPS versions in the JSON array $1, each split into $2 shards.
 shards() {
   jq -c --argjson count "$2" '[.[] as $mps | range(1; $count + 1) | {mps: $mps, shard: ., shards: $count}]' <<< "$1"
@@ -46,6 +64,7 @@ tree="$(git rev-parse 'HEAD^{tree}')"
 versions="$(sed -n 's/^supportedMpsVersions=//p' gradle.properties | jq -Rc 'split(",") | map(gsub("^\\s+|\\s+$"; ""))')"
 releases="$(jq -c 'map(select(. != "Prerelease")) | sort_by(split(".") | map(tonumber))' <<< "$versions")"
 marker_key=''
+deps_changed_flag=false
 case "$EVENT_NAME" in
   pull_request)
     tier='pr'
@@ -61,7 +80,7 @@ case "$EVENT_NAME" in
   merge_group)
     tier='full'
     daemon_jobs="$(shards "$versions" 1)"
-    integration_jobs="$(shards "$versions" 1)"
+    integration_jobs="$(shards "$versions" "$full_integration_shards")"
     # Compare with the target branch, not with the group's parent commit: the parent can be the commit of an earlier
     # group in the queue, whose changes are not on the target branch yet. No marker is saved, because pull request runs
     # cannot read caches saved on merge queue refs.
@@ -71,11 +90,15 @@ case "$EVENT_NAME" in
     tier='full'
     marker_key="ci-passed-$tree"
     daemon_jobs="$(shards "$versions" 1)"
-    integration_jobs="$(shards "$versions" 1)"
+    integration_jobs="$(shards "$versions" "$full_integration_shards")"
     if [ "$EVENT_NAME" = push ] && [ "${FORCED:-false}" != true ]; then
       docs_only="$(docs_only "${BASE_SHA:-}")"
+      deps_changed_flag="$(deps_changed "${BASE_SHA:-}")"
     else
       docs_only=false
+      if [ "$EVENT_NAME" = push ]; then
+        deps_changed_flag=true
+      fi
     fi
     ;;
 esac
@@ -83,6 +106,8 @@ esac
 echo "tree=$tree"
 echo "tier=$tier"
 echo "docs-only=$docs_only"
+echo "deps-changed=$deps_changed_flag"
+echo "mps-versions=$versions"
 echo "marker-key=$marker_key"
 echo "daemon-jobs=$daemon_jobs"
 echo "integration-jobs=$integration_jobs"

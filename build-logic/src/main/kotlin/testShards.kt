@@ -37,4 +37,4 @@ fun Test.shardTests(splitClasses: List<String> = emptyList()) {
  * the shards of the current tests take similar time; change it when one shard takes much longer than the others.
  */
 fun testShardOf(name: String, count: Int): Int =
-    (CRC32().apply { update("139:$name".toByteArray()) }.value % count).toInt()
+    (CRC32().apply { update("158:$name".toByteArray()) }.value % count).toInt()

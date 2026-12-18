@@ -28,5 +28,5 @@ class TestShardMethodFilter : PostDiscoveryFilter {
 
     // The same hash as testShardOf in build-logic/src/main/kotlin/testShards.kt.
     private fun testShardOf(name: String, count: Int): Int =
-        (CRC32().apply { update("139:$name".toByteArray()) }.value % count).toInt()
+        (CRC32().apply { update("158:$name".toByteArray()) }.value % count).toInt()
 }

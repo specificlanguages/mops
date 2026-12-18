@@ -5,7 +5,7 @@ description: >-
   Restores or saves the MPS distribution archives in Gradle's dependency cache, one cache entry per MPS version.
 inputs:
   mode:
-    description: "`restore` before the Gradle build, or `save` after it."
+    description: "`restore` before the Gradle build, `save` after it, or `lookup` to check whether `mps-version` is cached."
     required: true
   mps-version:
     description: >-
@@ -14,6 +14,10 @@ inputs:
       gradle/libs.versions.toml that every build compiles against.
     required: false
     default: ""
+outputs:
+  hit:
+    description: "`true` when `mode` is `lookup` and `mps-version` is already in the cache."
+    value: ${{ steps.target-lookup.outputs.cache-hit == 'true' }}
 runs:
   using: composite
   steps:
@@ -44,10 +48,21 @@ runs:
         {
           emit pinned "$pinned"
           emit legacy "$legacy"
+          if [ -n "$MPS_VERSION" ]; then
+            emit target "$MPS_VERSION"
+          fi
           if [ -n "$MPS_VERSION" ] && [ "$MPS_VERSION" != "$pinned" ] && [ "$MPS_VERSION" != "$legacy" ]; then
             emit tested "$MPS_VERSION"
           fi
         } | tee -a "$GITHUB_OUTPUT"
+
+    - id: target-lookup
+      if: inputs.mode == 'lookup' && steps.dirs.outputs.target-key != ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ${{ steps.dirs.outputs.target-path }}
+        key: ${{ steps.dirs.outputs.target-key }}
+        lookup-only: true
 
     - if: inputs.mode == 'restore'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
