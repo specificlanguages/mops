@@ -38,6 +38,8 @@ performance:
   active: false
 potential-bugs:
   active: false
+standard-library:
+  active: false
 style:
   active: false
 

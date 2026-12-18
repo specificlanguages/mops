@@ -15,6 +15,8 @@ import java.util.List;
 import jetbrains.mps.ide.platform.watching.ReloadManager;
 import jetbrains.mps.tool.common.Script;
 import jetbrains.mps.tool.environment.Environment;
+import jetbrains.mps.tool.environment.EnvironmentConfig;
+import jetbrains.mps.tool.environment.IdeaEnvironment;
 import jetbrains.mps.tool.run.ModuleClassCode;
 import jetbrains.mps.lang.test.launcher.LaunchTestWorker;
 
@@ -22,6 +24,18 @@ public class AntTestWorker extends LaunchTestWorker {
   public AntTestWorker(Script script) { super(script); }
   public static void main(String[] args) {
     new AntTestWorker(Script.fromDumpInFile(new File(args[0]))).workFromMain();
+  }
+  @Override
+  protected Environment createEnvironment() {
+    EnvironmentConfig config = createEnvironmentConfig(myWhatToDo).withTestModeOn();
+    // MPS-40411 calls config.getPlugins() unconditionally in LaunchTestWorker.createEnvironment(),
+    // which throws IllegalArgumentException when autoPluginDiscovery="true" enables automatic plugin loading.
+    if (config.areLoadingPluginsAutomatically()) {
+      IdeaEnvironment environment = new IdeaEnvironment(config);
+      environment.init();
+      return environment;
+    }
+    return super.createEnvironment();
   }
   @Override public void work() {
     System.out.println("MOPS_TEST_MODE=" + jetbrains.mps.RuntimeFlags.getTestMode());

@@ -76,6 +76,8 @@ dependencies {
             include("lib/mpsant/mps-tool.jar")
             include("lib/mps-references.jar")
             include("lib/mps-constraints-runtime.jar")
+            // Context supertype of CanBeRootContext (see EditConstraintChecker).
+            include("lib/mps-context.jar")
             include("lib/util.jar")
             include("lib/util-8.jar")
             include("lib/util_rt.jar")
