@@ -66,11 +66,13 @@ Releases are published from explicit release commits on `main`:
 
 1. Change `version` in `gradle.properties` from the development snapshot to the exact release version and merge the
    release commit.
-2. Run the **Release mops** workflow from `main`, entering the version without the `v` prefix.
+2. Wait for full-tier `CI passed` on `main`, then run the **Release mops** workflow from `main`, entering the version
+   without the `v` prefix (and optional Markdown release notes).
 3. After publication, change `gradle.properties` to the next development `-SNAPSHOT` version.
 
-The workflow verifies the version, runs all checks, smoke-tests the ZIP distribution, generates its SHA-256 checksum,
-publishes both files in a GitHub Release with notes generated from the merged pull requests, and updates
+The workflow verifies the version and that `CI passed` succeeded on the commit, runs the verification checks and
+assembles the ZIP distribution under `xvfb-run`, smoke-tests the archive, generates its SHA-256 checksum, publishes both
+files in a GitHub Release (with the provided notes, or notes generated from merged pull requests), and updates
 `Formula/mops.rb` in `specificlanguages/homebrew-tap` via `.github/scripts/update-homebrew-tap.sh`. It creates the
 `v<version>` tag at the tested release commit; release tags must not be created manually.
 
