@@ -6,13 +6,11 @@ import com.specificlanguages.mops.launcher.MpsLaunchArgs
 import de.itemis.mps.gradle.project.loader.EnvironmentKind
 import de.itemis.mps.gradle.project.loader.Plugin
 import de.itemis.mps.gradle.project.loader.ProjectLoader
-import jetbrains.mps.classloading.ClassLoaderManager
 import jetbrains.mps.core.platform.Platform
-import jetbrains.mps.progress.EmptyProgressMonitor
 import jetbrains.mps.project.MPSProject
-import jetbrains.mps.project.Project
 import jetbrains.mps.smodel.MPSModuleRepository
-import jetbrains.mps.tool.environment.Environment
+import jetbrains.mps.smodel.language.ConceptRegistry
+import jetbrains.mps.text.impl.TextGenRegistry
 import jetbrains.mps.tool.environment.IdeaEnvironment
 import java.nio.file.Files
 import java.nio.file.Path
@@ -105,22 +103,26 @@ object SharedMpsEnvironment {
         try {
             return block(project, projectPath)
         } finally {
-            loader.closeProject(environment, project)
-            unloadOrphanedLanguageRuntimes()
+            closeProject(project)
+            clearUnloadedLanguageCaches()
         }
     }
 
-    // Closing the copy unregisters its modules from the environment-global repository, but any module the copy *made*
-    // keeps its compiled class runtime resident — keyed by module id, past the module's removal. A later test that opens
-    // a project sharing that module id would then see the language as loaded though it built nothing, so, e.g., a copy
-    // that makes a language pollutes every subsequent test in the JVM. `closeProject` does not drive the module through
-    // the class-loading unload path and neither time nor GC reconciles it; only an explicit reload does. reloadAll
-    // reconciles the class-loading registry against the (now smaller) repository and evicts those orphaned runtimes, so
-    // each copy starts from a clean slate. See the mps-api-research module-runtime-unloading note.
-    private fun unloadOrphanedLanguageRuntimes() {
-        val repository = MPSModuleRepository.getInstance()
+    // Closing a copy unregisters its modules from MPSModuleRepository and unloads its LanguageRuntime from
+    // LanguageRegistry, but ConceptRegistry (StructureRegistry, BehaviorRegistry, ConstraintsRegistry, and its
+    // by-name cache) and TextGenRegistry treat beforeLanguagesUnloaded as a no-op and clear their caches only in
+    // afterLanguagesLoaded. Because closing a project unloads without loading any other language, stale descriptors
+    // survive into later projects that share the same module ids. Clearing those registries directly avoids
+    // ClassLoaderManager.reloadAll, which reloads all ~400 MPS core modules and hits MPS-39523 (unsynchronized
+    // WeakHashMap in DynamicComponentPlugin.WardenImpl.discard on MPS 2024.1/2025.1), aborting
+    // LanguageRegistry.onUnloaded partway and leaving stale Make_Facet instances behind.
+    private fun clearUnloadedLanguageCaches() {
+        val repository = requireNotNull(platform.findComponent(MPSModuleRepository::class.java))
+        val conceptRegistry = requireNotNull(platform.findComponent(ConceptRegistry::class.java))
+        val textGenRegistry = requireNotNull(platform.findComponent(TextGenRegistry::class.java))
         repository.modelAccess.runWriteAction {
-            ClassLoaderManager.getInstance().reloadAll(EmptyProgressMonitor())
+            conceptRegistry.afterLanguagesLoaded(emptyList())
+            textGenRegistry.afterLanguagesLoaded(emptyList())
         }
     }
 
@@ -129,9 +131,18 @@ object SharedMpsEnvironment {
 
     private fun closeSharedProject() {
         openSharedProject?.let { project ->
-            loader.closeProject(environment, project)
+            closeProject(project)
             openSharedProject = null
         }
+    }
+
+    // Flush EDT events before closing so post-make callbacks queued via invokeLater (such as
+    // MPSProject.reconcileProjectFiles -> VcsDirtyScopeManager.getInstance(myProject)) run while the project is
+    // still open instead of throwing ContainerDisposedException after disposal. ProjectLoader.closeProject flushes
+    // events again after closing.
+    private fun closeProject(project: MPSProject) {
+        environment.flushAllEvents()
+        loader.closeProject(environment, project)
     }
 
     // ProjectLoader.openProject waits until the project is indexed, so index-backed finds see the project's models
