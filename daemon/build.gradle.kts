@@ -56,6 +56,8 @@ dependencies {
     mpsRuntime(mpsZip.map {
         zipTree(it.singleFile).matching {
             include("lib/mps-core.jar")
+            // TextGenRegistry, whose cache is cleared alongside ConceptRegistry when test project copies close.
+            include("lib/mps-textgen.jar")
             // ModelGenerationStatusManager, which detects whether a module is built from stale sources (see
             // ModuleLoadDiagnostics and the mps-api-research model-generation-status note).
             include("lib/mps-generator.jar")
