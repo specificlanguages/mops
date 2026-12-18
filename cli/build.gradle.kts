@@ -337,7 +337,6 @@ val integrationTests = supportedMpsVersions.map { mpsVersion ->
         shardTests(
             splitClasses = listOf(
                 "com.specificlanguages.mops.cli.CodeModeIntegrationTest",
-                "com.specificlanguages.mops.cli.DaemonControlIntegrationTest",
                 "com.specificlanguages.mops.cli.TestRunningIntegrationTest",
             )
         )
