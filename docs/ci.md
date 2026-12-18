@@ -28,16 +28,17 @@ list of the `shardTests` call in `cli/build.gradle.kts` are split by method inst
 hash of `<class>.<method>`, and `TestShardMethodFilter` in the integration test sources drops the methods of other
 shards. Add a class to the list when it takes much longer than the others and its methods share no state, such as a
 shared daemon, `@BeforeAll` setup, or a per-class lifecycle. When one shard takes much longer than the others, split a
-class or change the salt in `testShardOf`; the filter has a copy of the same hash.
+class or change `TEST_SHARD_SALT` in `testShards.kt` (Gradle passes it to the filter via `mops.testShard.salt`).
 
 The verification job runs `check -x :cli:integrationTest -x :daemon:test -x :daemon:testOtherMpsVersions`, covering all
 subprojects' unit tests, daemon checks, Gradle discovery tests, and packaging checks, and then runs the `prek` hooks on
 all files. The separate `daemon-versions` and integration matrices cover the excluded daemon tests and CLI integration
 suite. The `plan` job (`.github/scripts/plan.sh`) picks the tier, the versions, and the shards and prints them in its
-summary. The `CI passed` job requires every job to succeed or to be skipped by the plan. It is the required check in
-both tiers. After `CI passed` succeeds on a non-docs push to `main`, `ci.yml` calls `.github/workflows/edge-release.yml`
-to publish the rolling `edge` build (see [Edge releases](development.md#edge-releases)). Release publication requires a
-passing `CI passed` check run on the release commit and runs the verification checks while assembling the distribution.
+summary. The `CI passed` job requires every verification and test job to succeed or to be skipped by the plan (the
+cache-warming jobs run independently). It is the required check in both tiers. After `CI passed` succeeds on a non-docs
+push to `main`, `ci.yml` calls `.github/workflows/edge-release.yml` to publish the rolling `edge` build (see
+[Edge releases](development.md#edge-releases)). Release publication requires a passing `CI passed` check run on the
+release commit and runs the verification checks while assembling the distribution.
 
 A docs-only run skips the test jobs, and its verification job runs only the `prek` hooks, without Gradle. A run is
 docs-only when every changed file is under `docs/` or is a Markdown file in the repository root, and none is under
@@ -61,9 +62,10 @@ changes of earlier groups in the queue count too. A push to `main` compares with
 not cancel each other, so every push is compared with a head that CI also checks. Everything runs on a manual dispatch,
 a force push, a push without a previous head, a base that is not in the history, and an empty diff.
 
-A non-docs push to `main` checks the recent successful `merge_group` runs of `ci.yml` for a matching `HEAD^{tree}`. When
-one matches, the push skips the verification and test jobs, saves `ci-passed-<tree>`, and runs `edge-release`. Direct
-pushes that bypass the merge queue find no match and run the full tier.
+A non-docs normal push to `main` (not forced, with a known previous head and non-empty diff) checks recent `merge_group`
+runs of `ci.yml` for a matching `HEAD^{tree}` where `CI passed` and at least one `integration` job succeeded. When one
+matches, the push skips the verification and test jobs, saves `ci-passed-<tree>`, and runs `edge-release`. Direct pushes
+that bypass the merge queue, as well as force pushes, find no match and run the full tier.
 
 When every planned job succeeds and the tests passed (either in this run or in the matching `merge_group` run),
 `CI passed` saves a cache entry for the tested git tree: `ci-passed-<tree>` in the full tier, `ci-passed-pr-<tree>` in

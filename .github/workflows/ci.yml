@@ -44,6 +44,9 @@ jobs:
       run-tests: >-
         ${{ steps.plan.outputs.docs-only != 'true' && steps.full-marker.outputs.cache-hit != 'true' &&
         steps.pr-marker.outputs.cache-hit != 'true' && steps.merge-group-marker.outputs.hit != 'true' }}
+      save-marker: >-
+        ${{ steps.plan.outputs.docs-only != 'true' && steps.full-marker.outputs.cache-hit != 'true' &&
+        steps.pr-marker.outputs.cache-hit != 'true' && steps.plan.outputs.marker-key != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -76,36 +79,52 @@ jobs:
           path: ci-passed-marker
           key: ci-passed-pr-${{ steps.plan.outputs.tree }}
           lookup-only: true
-      # A merge into main through the merge queue has the same git tree as the passing merge_group run. Verify that
-      # directly so normal merges skip the redundant full-tier run while admin bypasses still run the full suite.
+      # A merge into main through the merge queue has the same git tree as the passing merge_group run. Verify both that
+      # `CI passed` succeeded and that integration tests actually ran (not a docs-only run), so normal merges skip the
+      # redundant full-tier run while admin bypasses and force pushes still run the full suite.
       - name: Check whether this tree already passed in the merge queue
         id: merge-group-marker
-        if: github.event_name == 'push' && steps.plan.outputs.docs-only != 'true'
+        if: steps.plan.outputs.allow-merge-group-skip == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           TREE: ${{ steps.plan.outputs.tree }}
         run: |
-          matched="$(gh api "repos/${REPO}/actions/workflows/ci.yml/runs?event=merge_group&status=success&per_page=20" \
-            | jq -r --arg tree "$TREE" '[.workflow_runs[] | select(.head_commit.tree_id == $tree)] | length > 0' \
-            || echo false)"
+          matched=false
+          candidate_ids="$(gh api "repos/${REPO}/actions/workflows/ci.yml/runs?event=merge_group&per_page=20" \
+            | jq -r --arg tree "$TREE" \
+              '.workflow_runs[] | select(.head_commit.tree_id == $tree and .conclusion != "failure" and .conclusion != "cancelled") | .id' \
+            || true)"
+          for run_id in $candidate_ids; do
+            if gh api "repos/${REPO}/actions/runs/${run_id}/jobs?per_page=100" \
+              | jq -e 'any(.jobs[]; .name == "CI passed" and .status == "completed" and .conclusion == "success") and any(.jobs[]; (.name | startswith("integration (")) and .conclusion == "success")' \
+              >/dev/null 2>&1; then
+              matched=true
+              break
+            fi
+          done
           echo "hit=${matched}" >> "$GITHUB_OUTPUT"
           echo "Merge-group passed for tree ${TREE}: ${matched}" >> "$GITHUB_STEP_SUMMARY"
       # GitHub deletes a merge group's temporary branch when the group is evicted, rebuilt, or superseded by a HEADGREEN
-      # batch, but leaves its CI workflow running. Cancel any active merge_group runs whose branch no longer exists.
+      # batch, but leaves its CI workflow running. Fetch active runs before live branches to avoid a TOCTOU race against
+      # newly created merge groups, then cancel any whose branch is gone.
       - name: Cancel orphaned merge queue runs
         if: github.event_name == 'merge_group' || github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          TREE: ${{ steps.plan.outputs.tree }}
           CURRENT_RUN_ID: ${{ github.run_id }}
         run: |
-          if live_branches="$(gh api "repos/${REPO}/git/matching-refs/heads/gh-readonly-queue/" \
+          candidates="$(gh api "repos/${REPO}/actions/workflows/ci.yml/runs?event=merge_group&per_page=30" \
+            | jq -c --argjson current "$CURRENT_RUN_ID" --arg event "$EVENT_NAME" --arg tree "$TREE" \
+              '[.workflow_runs[] | select(.status != "completed" and .id != $current and ($event != "push" or .head_commit.tree_id != $tree)) | {id, head_branch}]' \
+            || echo '[]')"
+          if [ "$candidates" != '[]' ] && live_branches="$(gh api "repos/${REPO}/git/matching-refs/heads/gh-readonly-queue/" \
             | jq -c '[.[].ref | sub("^refs/heads/"; "")]')"; then
-            stale_ids="$(gh api "repos/${REPO}/actions/workflows/ci.yml/runs?event=merge_group&per_page=30" \
-              | jq -r --argjson live "$live_branches" --argjson current "$CURRENT_RUN_ID" \
-                '.workflow_runs[] | select((.status == "in_progress" or .status == "queued") and .id != $current and ((.head_branch as $b | $live | index($b)) == null)) | .id' \
-              || true)"
+            stale_ids="$(jq -r --argjson live "$live_branches" \
+              '.[] | select((.head_branch as $b | $live | index($b)) == null) | .id' <<< "$candidates")"
             for run_id in $stale_ids; do
               echo "Cancelling orphaned merge queue run ${run_id}"
               gh api -X POST "repos/${REPO}/actions/runs/${run_id}/cancel" >/dev/null || true
@@ -329,11 +348,15 @@ jobs:
         if: runner.os != 'Windows'
         with:
           mode: restore
-      - name: Warm Linux Gradle and detekt dependencies
+      - name: Warm Linux Gradle, detekt, and CPD dependencies
         if: runner.os == 'Linux'
-        run: ./gradlew :cli:testClasses :cli:integrationTestClasses :daemon:testClasses :daemon:checkDaemonRelocation detektMain
-      - name: Warm cross-platform Gradle dependencies
-        if: runner.os != 'Linux'
+        run: ./gradlew testClasses :cli:integrationTestClasses :ant-test-adapters:assemble :daemon:checkDaemonRelocation detektMain cpdCheck
+      - name: Warm macOS Gradle dependencies
+        if: runner.os == 'macOS'
+        shell: bash
+        run: ./gradlew :cli:installDist :cli:testClasses :cli:integrationTestClasses
+      - name: Warm Windows Gradle dependencies
+        if: runner.os == 'Windows'
         shell: bash
         run: ./gradlew :cli:testClasses :cli:integrationTestClasses
       - uses: $/.github/actions/mps-distributions
@@ -396,11 +419,19 @@ jobs:
         env:
           JOB_RESULTS: ${{ toJSON(needs) }}
         run: echo "$JOB_RESULTS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")'
+      - name: Check whether the passed marker already exists
+        id: marker-lookup
+        if: needs.plan.outputs.save-marker == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ci-passed-marker
+          key: ${{ needs.plan.outputs.marker-key }}
+          lookup-only: true
       - name: Create the passed marker
-        if: (needs.plan.outputs.run-tests == 'true' || needs.plan.outputs.merge-group-passed == 'true') && needs.plan.outputs.marker-key != ''
+        if: needs.plan.outputs.save-marker == 'true' && steps.marker-lookup.outputs.cache-hit != 'true'
         run: touch ci-passed-marker
       - name: Save the passed marker for this tree
-        if: (needs.plan.outputs.run-tests == 'true' || needs.plan.outputs.merge-group-passed == 'true') && needs.plan.outputs.marker-key != ''
+        if: needs.plan.outputs.save-marker == 'true' && steps.marker-lookup.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ci-passed-marker

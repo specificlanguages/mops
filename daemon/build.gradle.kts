@@ -267,8 +267,8 @@ val mpsVersionTests = supportedMpsVersions.map { mpsVersion ->
     tasks.register("resolveMps$mpsVersion") {
         group = "help"
         description = "Resolves the MPS $mpsVersion distribution archive into the Gradle cache."
-        val distribution = mps
-        doLast { distribution.get().resolve() }
+        inputs.files(mps)
+        doLast {}
     }
     tasks.register<Test>("testMps$mpsVersion") {
         group = LifecycleBasePlugin.VERIFICATION_GROUP
