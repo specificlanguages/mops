@@ -103,8 +103,11 @@ object SharedMpsEnvironment {
         try {
             return block(project, projectPath)
         } finally {
-            closeProject(project)
-            clearUnloadedLanguageCaches()
+            try {
+                closeProject(project)
+            } finally {
+                clearUnloadedLanguageCaches()
+            }
         }
     }
 
@@ -131,8 +134,8 @@ object SharedMpsEnvironment {
 
     private fun closeSharedProject() {
         openSharedProject?.let { project ->
-            closeProject(project)
             openSharedProject = null
+            closeProject(project)
         }
     }
 
@@ -141,8 +144,11 @@ object SharedMpsEnvironment {
     // still open instead of throwing ContainerDisposedException after disposal. ProjectLoader.closeProject flushes
     // events again after closing.
     private fun closeProject(project: MPSProject) {
-        environment.flushAllEvents()
-        loader.closeProject(environment, project)
+        try {
+            environment.flushAllEvents()
+        } finally {
+            loader.closeProject(environment, project)
+        }
     }
 
     // ProjectLoader.openProject waits until the project is indexed, so index-backed finds see the project's models

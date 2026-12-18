@@ -5,9 +5,11 @@ import com.specificlanguages.mops.daemon.core.MpsRequestException
 import com.specificlanguages.mops.protocol.MakeOutcome
 import com.specificlanguages.mops.protocol.ModuleLoadProblemReason
 import com.specificlanguages.mops.protocol.NodeTarget
+import jetbrains.mps.classloading.ClassLoaderManager
 import jetbrains.mps.make.facet.FacetRegistry
 import jetbrains.mps.make.facet.IFacet
 import jetbrains.mps.project.MPSProject
+import jetbrains.mps.smodel.MPSModuleRepository
 import jetbrains.mps.smodel.language.ConceptRegistry
 import jetbrains.mps.smodel.language.LanguageRegistry
 import jetbrains.mps.text.impl.TextGenRegistry
@@ -34,8 +36,16 @@ class SharedMpsEnvironmentIsolationTest {
         // Trigger environment initialization via a shared read so core facets are already registered.
         SharedMpsEnvironment.sharedMpsAccess.read { diagnoseModule(JSON_LANGUAGE) }
 
+        val repository = requireNotNull(SharedMpsEnvironment.platform.findComponent(MPSModuleRepository::class.java))
+        val classLoaderManager = requireNotNull(SharedMpsEnvironment.platform.findComponent(ClassLoaderManager::class.java))
         val facetRegistry = requireNotNull(SharedMpsEnvironment.platform.findComponent(FacetRegistry::class.java))
+        val makeFacetsModule = repository.modelAccess.computeReadAction {
+            repository.modules.single { it.moduleName == MAKE_FACETS_MODULE }
+        }
         val makeFacetBefore = assertNotNull(facetRegistry.lookup(MAKE_FACET_NAME))
+        val classLoaderBefore = repository.modelAccess.computeReadAction {
+            classLoaderManager.getClassLoader(makeFacetsModule)
+        }
 
         SharedMpsEnvironment.withProjectCopy { access, _ ->
             val response = access.extra { makeModules(listOf(SANDBOX_MODULE)) }
@@ -43,10 +53,23 @@ class SharedMpsEnvironmentIsolationTest {
         }
 
         val makeFacetAfter = assertNotNull(facetRegistry.lookup(MAKE_FACET_NAME))
+        val classLoaderAfter = repository.modelAccess.computeReadAction {
+            classLoaderManager.getClassLoader(makeFacetsModule)
+        }
         assertSame(
             makeFacetBefore,
             makeFacetAfter,
-            "Make_Facet must stay registered on the same ModuleClassLoader instead of reloading MPS core modules",
+            "Make_Facet must stay registered instead of reloading MPS core modules",
+        )
+        assertSame(
+            classLoaderBefore,
+            classLoaderAfter,
+            "$MAKE_FACETS_MODULE must keep the same ModuleClassLoader",
+        )
+        assertSame(
+            makeFacetAfter.javaClass.classLoader,
+            classLoaderAfter,
+            "Make_Facet must belong to the live ModuleClassLoader of $MAKE_FACETS_MODULE",
         )
     }
 
@@ -115,6 +138,7 @@ class SharedMpsEnvironmentIsolationTest {
     }
 
     private companion object {
+        const val MAKE_FACETS_MODULE = "jetbrains.mps.make.facets"
         val MAKE_FACET_NAME = IFacet.Name("jetbrains.mps.make.facets.Make")
         const val JSON_LANGUAGE = "com.specificlanguages.json"
         const val JSON_FILE_CONCEPT = "com.specificlanguages.json.structure.JsonFile"
